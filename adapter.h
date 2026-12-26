@@ -46,6 +46,7 @@ struct _adapter_t {
 
 adapter_t *adapter_open_pickit (void);
 adapter_t *adapter_open_mpsse (void);
+adapter_t *adapter_open_skde (void);
 
 void mdelay (unsigned msec);
 extern int debug_level;

@@ -1,5 +1,5 @@
 project (ejtagproxy C)
-cmake_minimum_required (VERSION 2.4)
+cmake_minimum_required (VERSION 3.5)
 
 #
 # Extract Git revision number
@@ -7,10 +7,10 @@ cmake_minimum_required (VERSION 2.4)
 FIND_PACKAGE(Git)
 EXECUTE_PROCESS(
     COMMAND ${GIT_EXECUTABLE} rev-list HEAD --count
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     OUTPUT_VARIABLE GITCOUNT
     OUTPUT_STRIP_TRAILING_WHITESPACE
 )
-cmake_policy (SET CMP0005 OLD)
 
 message ("Build ejtagproxy revision r${GITCOUNT} on ${CMAKE_SYSTEM_NAME}")
 message ("Compiler is ${CMAKE_C_COMPILER}")
@@ -62,8 +62,10 @@ endif()
 #
 # Configure the target executable
 #
-add_definitions (-DGITCOUNT='"${GITCOUNT}"')
-include_directories (${CMAKE_CURRENT_SOURCE_DIR}/hidapi ${USBLEGACY_H})
+include_directories (${CMAKE_CURRENT_SOURCE_DIR}/hidapi)
+if (USBLEGACY_H)
+    include_directories (${USBLEGACY_H})
+endif()
 
 add_executable (ejtagproxy
     gdbproxy.c
@@ -72,12 +74,19 @@ add_executable (ejtagproxy
     ${HID_SRC}
     proxy-mips.c
     adapter-pickit2.c
+    adapter-skde.c
     ${MPSSE_SRC}
 )
 
+target_compile_definitions (ejtagproxy PRIVATE GITCOUNT="${GITCOUNT}")
+
+set (EXTRA_LIBS)
+if (USBLEGACY_LIB)
+    list (APPEND EXTRA_LIBS ${USBLEGACY_LIB})
+endif()
 target_link_libraries (ejtagproxy
     ${USB_LIB}
-    ${USBLEGACY_LIB}
+    ${EXTRA_LIBS}
     ${PTHREAD_LIB}
     ${IOKIT_LIB}
     ${COREFOUNDATION_LIB}

@@ -641,7 +641,9 @@ target_t *target_open ()
     t->cpu_name = "Unknown";
 
     /* Find adapter. */
-    t->adapter = adapter_open_pickit ();
+    t->adapter = adapter_open_skde ();
+    if (! t->adapter)
+        t->adapter = adapter_open_pickit ();
 #ifdef USE_MPSSE
     if (! t->adapter)
         t->adapter = adapter_open_mpsse ();
