@@ -1609,10 +1609,12 @@ static int rp_putpkt(const char *buf)
     /* Send it over and over until we get a positive ack. */
     len = d - buf2;
 
-    /* Bodge alert: flush any packets in the incoming buffer */
+    /* Bodge alert: flush any packets in the incoming buffer.
+     * Also stop on read error (-1): if GDB disconnected, rp_getpkt()
+     * returns -1 forever and this loop would spin indefinitely. */
     do
         ret = rp_getpkt(in_buf, sizeof(in_buf), &dummy_len, 0);
-    while (ret != 1);
+    while (ret != 1 && ret != -1);
 
     for (;;)
     {
