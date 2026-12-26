@@ -39,11 +39,14 @@
 
 #include "adapter.h"
 #include "ejtag.h"
+#include "skde_mdi.h"
 
 #define SKDE_VID            0x04d8
 #define SKDE_PID_APP        0x00e0
 #define EP_CMD_OUT          0x01
 #define EP_CMD_IN           0x81
+#define EP_DATA_OUT         0x02
+#define EP_DATA_IN          0x82
 
 /* SKDE command opcodes */
 #define CMD_FW_VERSION      0x00
@@ -313,11 +316,56 @@ static int skde_exec(adapter_t *adapter, int stay_in_debug_mode,
     return 0;
 }
 
+/* Execute a 64-word M4K debug routine through the SKDE EP2 pipe. */
+static int skde_dm_exec(skde_adapter_t *a, const uint32_t *words,
+                        unsigned addr, unsigned arg1, int want_reply,
+                        unsigned char *ret)
+{
+    unsigned char cmd[12] = { 0x10, 0, 0, 0 };
+    unsigned char code[256];
+    int actual = 0;
+
+    memcpy(cmd + 4, &addr, 4);
+    memcpy(cmd + 8, &arg1, 4);
+    if (skde_xfer(a, cmd, 12, 0, 0) < 0)
+        return -1;
+    memcpy(code, words, sizeof(code));
+    if (libusb_bulk_transfer(a->dev, EP_DATA_OUT, code, sizeof(code),
+                             &actual, 5000) < 0)
+        return -1;
+    if (want_reply) {
+        if (libusb_bulk_transfer(a->dev, EP_DATA_IN, ret, 64,
+                                 &actual, 5000) < 0 || actual < 64)
+            return -1;
+    }
+    return 0;
+}
+
 static void skde_close(adapter_t *adapter, int power_on)
 {
     skde_adapter_t *a = (skde_adapter_t *) adapter;
-    (void) power_on;
+    unsigned char ret[64];
+    uint32_t entry_exit_store[16], exec_run[64];
+
+    /* Resume the target out of EJTAG debug entry (Exec_run performs DERET),
+       so the application keeps running after GDB disconnects. */
+    if (skde_get_state(a) == 3) {
+        if (skde_dm_exec(a, DebugEntry, 0, 0, 1, ret) == 0) {
+            memcpy(entry_exit_store, ret, 64);
+            memcpy(exec_run, Exec_run, sizeof(exec_run));
+            memcpy(exec_run + 12, entry_exit_store + 6, 10 * 4);
+            skde_dm_exec(a, exec_run, 0, 0, 0, 0);
+        }
+    }
+    skde_mclr(a, 1);
+    usleep(20000);
+    skde_ir(a, TAP_SW_ETAP);
+    skde_simple(a, CMD_RESET, 0, 0, 0);
+    skde_simple(a, CMD_RESET, 0, 0, 0);
+    skde_ir(a, 0x0d);                      /* ETAP_NORMALBOOT */
     skde_mclr(a, 0);
+    usleep(20000);
+    (void) power_on;
     libusb_release_interface(a->dev, 0);
     libusb_close(a->dev);
     libusb_exit(a->ctx);
