@@ -42,14 +42,13 @@ endif()
 # FT2232-based adapters: Olimex ARM-USB-Tiny and others.
 # Need legacy libusb-0.1 library.
 #
-find_path (USBLEGACY_H usb.h
-    /usr/include
-    /opt/local/include/libusb-legacy
+find_path (USBLEGACY_H
+    NAMES usb.h
+    PATHS /usr/include /opt/local/include/libusb-legacy
 )
 find_library (USBLEGACY_LIB
     NAMES usb usb-legacy
-    PATHS /usr/lib
-          /opt/local/lib/libusb-legacy
+    PATHS /usr/lib /opt/local/lib/libusb-legacy
 )
 if (USBLEGACY_LIB AND USBLEGACY_H)
     add_definitions (-DUSE_MPSSE)
