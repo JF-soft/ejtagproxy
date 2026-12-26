@@ -100,3 +100,17 @@ official `P3201SK0208.BIN` image (from MPLAB X 5.50 `SKDE.jar`) using
 - `skde_mdi.h` contains M4K instruction words from MPLAB X 5.50's
   `commandsDump` (Microchip proprietary data, used only as protocol constants
   for `Exec_run`).
+
+## GDB continue / stop fixes (r42.29063db)
+
+- On GDB `continue` (`stay_in_debug_mode == 0`), `skde_exec()` leaves debug
+  entry with the SKDE firmware's `DebugEntry` + `Exec_run` DM sequence
+  (restores registers and executes `DERET`). Feeding only `MIPS_DRET` through
+  the PrAcc loop left SKDE in state 3 and caused a bogus `SIGTRAP` at PC=0.
+- `skde_stop_cpu()` treats any non-debug-entry state (2 or 8) as running and
+  sends `exec_stop` (`0x32`) instead of resetting the CPU. Ctrl-C now stops a
+  running target cleanly.
+- Verified on DM320004 with the reference `getting-started` application
+  (unstripped ELF): `b main` -> `c` -> `stepi` and Ctrl-C all work. Note that
+  EJTAG hardware breakpoints on instructions already resident in the M4K
+  I-cache may not trigger; arm them before reset or use `stepi`.
