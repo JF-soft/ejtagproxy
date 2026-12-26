@@ -95,6 +95,10 @@ static int skde_xfer(skde_adapter_t *a, const unsigned char *cmd, int len,
     return 0;
 }
 
+static int skde_dm_exec(skde_adapter_t *a, const uint32_t *words,
+                        unsigned addr, unsigned arg1, int want_reply,
+                        unsigned char *ret);
+
 static int skde_simple(skde_adapter_t *a, unsigned char op, unsigned char len,
                        unsigned char *reply, int reply_len)
 {
@@ -219,7 +223,9 @@ static void skde_stop_cpu(adapter_t *adapter)
     skde_adapter_t *a = (skde_adapter_t *) adapter;
     int state = skde_get_state(a);
 
-    if (state == 2) {
+    /* Normal run is reported as state 2 or 8 by the SKDE firmware;
+     * state 3 is EJTAG debug entry. */
+    if (state != 3) {
         skde_simple(a, 0x32, 0, 0, 0);          /* exec_stop */
         if (skde_wait_debug_entry(a, 1000))
             return;
@@ -308,8 +314,24 @@ static int skde_exec(adapter_t *adapter, int stay_in_debug_mode,
             polls = 0;
         } else {
             polls++;
-            if (! stay_in_debug_mode && polls > 3)
+            if (! stay_in_debug_mode && polls > 3) {
+                /* Leave debug entry via the SKDE firmware's Exec_run DM
+                 * routine (restores registers and executes DERET), as
+                 * skde_close()/skde_resume.c do. Feeding only MIPS_DRET
+                 * into the PrAcc loop leaves SKDE in debug-entry state 3
+                 * and makes target_is_stopped() report a bogus SIGTRAP at
+                 * PC=0 right after GDB 'continue'. */
+                unsigned char ret[64];
+                uint32_t entry_exit_store[16], exec_run[64];
+
+                if (skde_dm_exec(a, DebugEntry, 0, 0, 1, ret) == 0) {
+                    memcpy(entry_exit_store, ret, 64);
+                    memcpy(exec_run, Exec_run, sizeof(exec_run));
+                    memcpy(exec_run + 12, entry_exit_store + 6, 10 * 4);
+                    skde_dm_exec(a, exec_run, 0, 0, 0, 0);
+                }
                 break;
+            }
         }
     }
     memcpy(param_out, local_out, num_param_out * sizeof(unsigned));
