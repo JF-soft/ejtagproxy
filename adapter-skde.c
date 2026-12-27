@@ -11,7 +11,7 @@
  * This adapter drives the EJTAG PrAcc loop over those commands, so all
  * GDB/flash logic in target-ejtag.c works unchanged.
  *
- * Protocol reference: docs/PROTOCOLO_SKDE.md (in the parent workspace).
+ * Protocol reference: docs/SKDE_PROTOCOL.md.
  *
  * Copyright (C) 2026 Jonatan R. Fischer
  *
@@ -69,6 +69,7 @@ typedef struct {
     libusb_context *ctx;
     libusb_device_handle *dev;
     int state;                  /* last EJTAG state */
+    int error;                  /* set on USB or protocol error */
 } skde_adapter_t;
 
 static int skde_xfer(skde_adapter_t *a, const unsigned char *cmd, int len,
@@ -78,19 +79,29 @@ static int skde_xfer(skde_adapter_t *a, const unsigned char *cmd, int len,
     int actual = 0, rc;
 
     memset(buf, 0, sizeof(buf));
-    if (len > 64)
+    if (len > 64) {
+        a->error = 1;
         return -1;
+    }
     memcpy(buf, cmd, len);
     rc = libusb_bulk_transfer(a->dev, EP_CMD_OUT, buf, 64, &actual, 2000);
-    if (rc < 0)
+    if (rc < 0 || actual != 64) {
+        a->error = 1;
         return -1;
+    }
     if (reply_len > 0) {
         memset(reply, 0, reply_len);
         rc = libusb_bulk_transfer(a->dev, EP_CMD_IN, reply, reply_len, &actual, 2000);
-        if (rc < 0)
+        if (rc < 0 || actual < reply_len) {
+            a->error = 1;
             return -1;
-        if (actual < reply_len)
+        }
+        if (reply[0] != cmd[0]) {
+            fprintf(stderr, "skde: unexpected EP1 reply %02x (expected %02x)\n",
+                    reply[0], cmd[0]);
+            a->error = 1;
             return -1;
+        }
     }
     return 0;
 }
@@ -112,7 +123,7 @@ static unsigned char skde_ir(skde_adapter_t *a, unsigned char ir)
     unsigned char reply[3];
     if (skde_xfer(a, cmd, 3, reply, sizeof(reply)) < 0) {
         fprintf(stderr, "skde: IR %02x failed\n", ir);
-        exit(1);
+        return 0;
     }
     return reply[2];
 }
@@ -127,7 +138,7 @@ static unsigned skde_dr32(skde_adapter_t *a, unsigned value)
     unsigned char reply[6];
     if (skde_xfer(a, cmd, 6, reply, sizeof(reply)) < 0) {
         fprintf(stderr, "skde: DR %08x failed\n", value);
-        exit(1);
+        return 0;
     }
     return reply[2] | (reply[3] << 8) | (reply[4] << 16) | (reply[5] << 24);
 }
@@ -136,7 +147,7 @@ static int skde_get_state(skde_adapter_t *a)
 {
     unsigned char reply[3];
     if (skde_simple(a, CMD_GET_EJTAG_STATE, 0, reply, sizeof(reply)) < 0)
-        return 0;
+        return -1;
     return a->state = reply[2];
 }
 
@@ -154,20 +165,25 @@ static void skde_reset_pulse(skde_adapter_t *a)
 
 static int skde_wait_debug_entry(skde_adapter_t *a, int msec)
 {
-    int waited = 0;
-    while (skde_get_state(a) != 3) {
+    int waited = 0, state;
+    for (;;) {
+        state = skde_get_state(a);
+        if (state < 0)
+            return 0;
+        if (state == 3)
+            return 1;
         if (waited >= msec)
             return 0;
         usleep(20000);
         waited += 20;
     }
-    return 1;
 }
 
 static void skde_reset_cpu(adapter_t *adapter)
 {
     skde_adapter_t *a = (skde_adapter_t *) adapter;
 
+    a->error = 0;
     skde_mclr(a, 1);
     usleep(100000);
     skde_ir(a, TAP_SW_ETAP);
@@ -176,7 +192,9 @@ static void skde_reset_cpu(adapter_t *adapter)
     skde_ir(a, ETAP_CONTROL);
     skde_mclr(a, 0);
     usleep(50000);
-    if (! skde_wait_debug_entry(a, 3000))
+    if (a->error)
+        fprintf(stderr, "skde: reset failed due to a USB/protocol error\n");
+    else if (! skde_wait_debug_entry(a, 3000))
         fprintf(stderr, "skde: timeout waiting for debug entry\n");
 }
 
@@ -194,6 +212,7 @@ static unsigned skde_get_idcode(adapter_t *adapter)
     skde_adapter_t *a = (skde_adapter_t *) adapter;
     unsigned idcode;
 
+    a->error = 0;
     skde_use_4wire(a);
     skde_ir(a, TAP_SW_ETAP);
     skde_reset_pulse(a);
@@ -201,6 +220,8 @@ static unsigned skde_get_idcode(adapter_t *adapter)
     skde_ir(a, TAP_SW_MTAP);
     skde_ir(a, MTAP_IDCODE);
     idcode = skde_dr32(a, 0);
+    if (a->error)
+        fprintf(stderr, "skde: IDCODE read failed\n");
     skde_mclr(a, 0);                       /* leave target running */
     return idcode;
 }
@@ -221,16 +242,29 @@ static int skde_cpu_stopped(adapter_t *adapter)
 static void skde_stop_cpu(adapter_t *adapter)
 {
     skde_adapter_t *a = (skde_adapter_t *) adapter;
-    int state = skde_get_state(a);
+    int state;
 
+    a->error = 0;
+    state = skde_get_state(a);
+    if (state < 0) {
+        fprintf(stderr, "skde: cannot query target state (USB error)\n");
+        return;
+    }
     /* Normal run is reported as state 2 or 8 by the SKDE firmware;
      * state 3 is EJTAG debug entry. */
     if (state != 3) {
         skde_simple(a, 0x32, 0, 0, 0);          /* exec_stop */
+        if (a->error)
+            return;
         if (skde_wait_debug_entry(a, 1000))
             return;
+        /* Never reset the target on a failed stop: Ctrl-C is meant to
+         * inspect the current state, not destroy it. Report the failure
+         * through a->error so GDB does not continue with stale registers. */
+        if (! a->error)
+            fprintf(stderr, "skde: exec_stop did not enter debug mode\n");
+        a->error = 1;
     }
-    skde_reset_cpu(adapter);
 }
 
 /*
@@ -254,10 +288,13 @@ static int skde_exec(adapter_t *adapter, int stay_in_debug_mode,
     memcpy(local_in, param_in, num_param_in * sizeof(unsigned));
     memset(local_out, 0, sizeof(local_out));
 
+    a->error = 0;
     skde_ir(a, TAP_SW_ETAP);
     for (step = 0; step < 2000; step++) {
         skde_ir(a, ETAP_CONTROL);
         ctl = skde_dr32(a, SKDE_CTRL_BASE | CONTROL_PRACC);
+        if (a->error)
+            return 0;
         if (ctl & CONTROL_PRACC) {
             skde_ir(a, ETAP_ADDRESS);
             address = skde_dr32(a, 0);
@@ -323,17 +360,19 @@ static int skde_exec(adapter_t *adapter, int stay_in_debug_mode,
                  * PC=0 right after GDB 'continue'. */
                 unsigned char ret[64];
                 uint32_t entry_exit_store[16], exec_run[64];
+                int ok = 0;
 
                 if (skde_dm_exec(a, DebugEntry, 0, 0, 1, ret) == 0) {
                     memcpy(entry_exit_store, ret, 64);
                     memcpy(exec_run, Exec_run, sizeof(exec_run));
                     memcpy(exec_run + 12, entry_exit_store + 6, 10 * 4);
-                    skde_dm_exec(a, exec_run, 0, 0, 0, 0);
+                    ok = skde_dm_exec(a, exec_run, 0, 0, 0, 0) == 0;
                 }
-                break;
+                return ok && ! a->error;
             }
         }
     }
+    fprintf(stderr, "skde: exec step limit reached\n");
     memcpy(param_out, local_out, num_param_out * sizeof(unsigned));
     return 0;
 }
@@ -353,12 +392,16 @@ static int skde_dm_exec(skde_adapter_t *a, const uint32_t *words,
         return -1;
     memcpy(code, words, sizeof(code));
     if (libusb_bulk_transfer(a->dev, EP_DATA_OUT, code, sizeof(code),
-                             &actual, 5000) < 0)
+                             &actual, 5000) < 0 || actual != sizeof(code)) {
+        a->error = 1;
         return -1;
+    }
     if (want_reply) {
         if (libusb_bulk_transfer(a->dev, EP_DATA_IN, ret, 64,
-                                 &actual, 5000) < 0 || actual < 64)
+                                 &actual, 5000) < 0 || actual < 64) {
+            a->error = 1;
             return -1;
+        }
     }
     return 0;
 }
