@@ -19,12 +19,11 @@ cd ~/AUR/ejtagproxy-skde-git
 makepkg -si
 ```
 
-Access to `04d8:00e0` (and `04d8:00e1` bootloader) uses a `uaccess` udev rule,
-so no `sudo` is needed:
-
-```
-SUBSYSTEM=="usb", ATTRS{idVendor}=="04d8", ATTRS{idProduct}=="00e0|00e1|8107", MODE="0660", TAG+="uaccess"
-```
+Access to `04d8:00e0` (and `04d8:00e1` bootloader) uses the udev rule shipped
+in [`udev/71-pic32-starterboard.rules`](../udev/71-pic32-starterboard.rules)
+(`MODE="0666"`, no `TAG+="uaccess"`), so no `sudo` is needed. Disable the
+MPLAB X `z0*_mchp*.rules` if the device node comes up as `0600` after a power
+cycle (see the comments in the rule file).
 
 ## GDB session
 
@@ -41,6 +40,9 @@ adapter: PIC32 Starter Kit (SKDE) Version 2.8
 processor: PIC32MX795F512L
 ejtagproxy: waiting on TCP port 2000
 ```
+
+By default the GDB server listens on `127.0.0.1` only. Pass
+`--listen-any` (`-a`) to expose it on all network interfaces.
 
 Terminal 2:
 
@@ -63,8 +65,11 @@ stepi
 break 0x9d000000
 continue
 detach
-load zephyr.elf
 ```
+
+> `load` in GDB does **not** program the PIC32 flash: `target_write_block()`
+> only issues ordinary `sw` stores through the PrAcc loop. Program the image
+> with `pic32prog` / `west flash --runner=pic32sk` before starting GDB.
 
 Verified output: `pc=0xbfc00000`, `sr=0x500005`,
 `0xbfc00000: 0x3c1a9fc0 0x275a0010 0x03400008`, `0xbf80f220: 0x04307053`,
@@ -110,7 +115,11 @@ official `P3201SK0208.BIN` image (from MPLAB X 5.50 `SKDE.jar`) using
 - `skde_stop_cpu()` treats any non-debug-entry state (2 or 8) as running and
   sends `exec_stop` (`0x32`) instead of resetting the CPU. Ctrl-C now stops a
   running target cleanly.
+- `skde_stop_cpu()` no longer resets the target when `exec_stop` times out,
+  and USB/protocol errors are reported instead of terminating the server or
+  silently returning zero data.
 - Verified on DM320004 with the reference `getting-started` application
   (unstripped ELF): `b main` -> `c` -> `stepi` and Ctrl-C all work. Note that
-  EJTAG hardware breakpoints on instructions already resident in the M4K
-  I-cache may not trigger; arm them before reset or use `stepi`.
+  EJTAG hardware breakpoints on already-executing code may fail to trigger
+  (the M4K has no L1 I-cache; the exact cause is not characterized); arm
+  breakpoints before reset or use `stepi`.
