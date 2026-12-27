@@ -1088,6 +1088,7 @@ int main (int argc, char **argv)
         {"daemon",   0, 0, 'd'},
 #endif /* WIN32 */
         {"debug",    0, 0, 'D'},
+        {"listen-any", 0, 0, 'a'},
         {"port",     1, 0, 'p'},
         {"warranty", 0, 0, 'W'},
         {"copying",  0, 0, 'C'},
@@ -1123,12 +1124,13 @@ int main (int argc, char **argv)
     doing_help   = FALSE;
     doing_daemon = FALSE;
     debug_level = 0;
+    dbg_bind_any = 0;
     sav_optind   = optind;
 
     /* Process options */
     for (;;)
     {
-        int c = getopt_long(argc, argv, "hdDp:WCV", long_options, 0);
+        int c = getopt_long(argc, argv, "hadDp:WCV", long_options, 0);
 
         if (c == EOF)
             break;
@@ -1145,6 +1147,10 @@ int main (int argc, char **argv)
             doing_daemon = TRUE;
             break;
 #endif /* WIN32 */
+        case 'a':
+            /* listen on all interfaces instead of loopback */
+            dbg_bind_any = 1;
+            break;
         case 'D':
             /* debug */
             debug_level++;
@@ -2638,6 +2644,7 @@ static void rp_usage(void)
 #ifndef WIN32
     printf ("       -d, --daemon        run %s as daemon\n", name);
 #endif /* WIN32 */
+    printf ("       -a, --listen-any    listen on all interfaces (default: loopback only)\n");
     printf ("       -p, --port=PORT     use the specified TCP port (default %d)\n",
         RP_PARAM_SOCKPORT_MIN);
     printf ("       -D, --debug         run %s in debug mode\n", name);

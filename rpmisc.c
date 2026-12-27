@@ -31,6 +31,7 @@
  */
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <assert.h>
 
 #if defined(WIN32)
@@ -89,6 +90,10 @@ static void rp_log_system(int level, const char *fmt, ...);
  *   dbg_sock_xxxx   - communication with debugger
  */
 
+/* By default listen on loopback only; -a/--listen-any exposes the GDB
+ * server to the network. */
+int dbg_bind_any = 0;
+
 /* Initialize debugger connection */
 void dbg_sock_init(void)
 {
@@ -145,8 +150,9 @@ int dbg_sock_open(unsigned int *port)
                (char *) &tmp,
                sizeof(tmp));
 
+    memset(&sa, 0, sizeof(sa));
     sa.sin_family = PF_INET;
-    sa.sin_addr.s_addr = INADDR_ANY;
+    sa.sin_addr.s_addr = dbg_bind_any ? htonl(INADDR_ANY) : htonl(INADDR_LOOPBACK);
 
     if (port == NULL  ||  *port != 0)
     {

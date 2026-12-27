@@ -389,6 +389,7 @@ struct rp_target_s
 #define PACKET_BUFF_SIZE                8192
 
 extern int debug_level;
+extern int dbg_bind_any;
 extern rp_target mips_target;
 
 /* Initialization function in init.c */
