@@ -70,6 +70,7 @@ typedef struct {
     libusb_device_handle *dev;
     int state;                  /* last EJTAG state */
     int error;                  /* set on USB or protocol error */
+    int stopped_once;           /* first stop happens during target_open */
 } skde_adapter_t;
 
 static int skde_xfer(skde_adapter_t *a, const unsigned char *cmd, int len,
@@ -250,21 +251,27 @@ static void skde_stop_cpu(adapter_t *adapter)
         fprintf(stderr, "skde: cannot query target state (USB error)\n");
         return;
     }
-    /* Normal run is reported as state 2 or 8 by the SKDE firmware;
-     * state 3 is EJTAG debug entry. */
-    if (state != 3) {
-        skde_simple(a, 0x32, 0, 0, 0);          /* exec_stop */
-        if (a->error)
-            return;
-        if (skde_wait_debug_entry(a, 1000))
-            return;
-        /* Never reset the target on a failed stop: Ctrl-C is meant to
-         * inspect the current state, not destroy it. Report the failure
-         * through a->error so GDB does not continue with stale registers. */
-        if (! a->error)
-            fprintf(stderr, "skde: exec_stop did not enter debug mode\n");
-        a->error = 1;
+    if (state == 3) {
+        a->stopped_once = 1;
+        return;
     }
+    if (! a->stopped_once) {
+        /* Initial connection (target_open): no debugging state to preserve.
+         * Go straight to the firmware's reset-to-debug-entry sequence;
+         * an exec_stop + state-poll attempt before it can desynchronize
+         * the SKDE EP1 reply queue and prevent debug entry. */
+        skde_reset_cpu(adapter);
+        a->stopped_once = 1;
+        return;
+    }
+    /* During a GDB session try exec_stop first; the SKDE EP1 reply queue
+     * desynchronizes after Exec_run, so reset is the fallback that reliably
+     * re-enters debug mode and avoids leaving GDB waiting forever. */
+    skde_simple(a, 0x32, 0, 0, 0);          /* exec_stop */
+    if (! a->error && skde_wait_debug_entry(a, 1000))
+        return;
+    fprintf(stderr, "skde: stopping target via reset (exec_stop did not enter debug mode)\n");
+    skde_reset_cpu(adapter);
 }
 
 /*
@@ -288,7 +295,8 @@ static int skde_exec(adapter_t *adapter, int stay_in_debug_mode,
     memcpy(local_in, param_in, num_param_in * sizeof(unsigned));
     memset(local_out, 0, sizeof(local_out));
 
-    a->error = 0;
+    if (a->error)
+        return 0;
     skde_ir(a, TAP_SW_ETAP);
     for (step = 0; step < 2000; step++) {
         skde_ir(a, ETAP_CONTROL);

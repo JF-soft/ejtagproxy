@@ -115,9 +115,14 @@ official `P3201SK0208.BIN` image (from MPLAB X 5.50 `SKDE.jar`) using
 - `skde_stop_cpu()` treats any non-debug-entry state (2 or 8) as running and
   sends `exec_stop` (`0x32`) instead of resetting the CPU. Ctrl-C now stops a
   running target cleanly.
-- `skde_stop_cpu()` no longer resets the target when `exec_stop` times out,
-  and USB/protocol errors are reported instead of terminating the server or
-  silently returning zero data.
+- `skde_stop_cpu()` uses the firmware's reset-to-debug-entry sequence on the
+  initial connection (where there is no session state to preserve), avoiding
+  an `exec_stop` + state-poll sequence that can desynchronize the SKDE EP1
+  reply queue. During a GDB session it tries `exec_stop` first, falling back
+  to reset if the target does not enter debug mode (the SKDE firmware's EP1
+  queue can desynchronize after `Exec_run`; without the reset fallback GDB
+  would hang waiting for a stop reply). USB/protocol errors are reported
+  instead of terminating the server or silently returning zero data.
 - Verified on DM320004 with the reference `getting-started` application
   (unstripped ELF): `b main` -> `c` -> `stepi` and Ctrl-C all work. Note that
   EJTAG hardware breakpoints on already-executing code may fail to trigger
